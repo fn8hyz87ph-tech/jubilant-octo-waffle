@@ -1,0 +1,554 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+  <title>Pool Noodle Water Blaster LAN Game</title>
+  <style>
+    :root{--panel:rgba(10,16,28,.86);--text:#eef4ff;--muted:rgba(238,244,255,.72)}
+    html,body{margin:0;height:100%;overflow:hidden;background:#87bfff;color:var(--text);font-family:system-ui,-apple-system,Segoe UI,Roboto,Arial,sans-serif}
+    canvas{display:block;image-rendering:auto}
+    #overlay{position:fixed;inset:0;display:grid;place-items:center;background:radial-gradient(ellipse at center, rgba(0,0,0,.15), rgba(0,0,0,.6));z-index:10}
+    .panel{width:min(760px, calc(100vw - 28px));background:var(--panel);border:1px solid rgba(255,255,255,.08);border-radius:20px;padding:22px;box-shadow:0 20px 60px rgba(0,0,0,.35)}
+    .panel h1{margin:0 0 10px;font-size:26px}.panel p{margin:0 0 10px;line-height:1.45}.muted{color:var(--muted)}.small{font-size:12px;color:rgba(238,244,255,.65);line-height:1.5}
+    button{appearance:none;border:0;border-radius:14px;padding:12px 16px;font-weight:800;cursor:pointer;background:linear-gradient(180deg, rgba(125,183,255,.98), rgba(125,183,255,.76));color:#08111d;box-shadow:0 10px 28px rgba(125,183,255,.24)}
+    #hud{position:fixed;inset:0;z-index:5}
+    #health,#players,#mode,#status{position:absolute;top:14px;padding:8px 10px;background:rgba(0,0,0,.35);border:1px solid rgba(255,255,255,.1);border-radius:12px;backdrop-filter:blur(6px);font-size:13px;font-weight:700;pointer-events:none}
+    #health{left:14px}#players{right:14px}#mode{right:14px;top:56px}#status{left:14px;top:56px}
+    #crosshair{position:absolute;left:50%;top:50%;width:20px;height:20px;transform:translate(-50%,-50%);pointer-events:none}
+    #crosshair::before,#crosshair::after{content:"";position:absolute;left:50%;top:50%;background:rgba(255,255,255,.95);transform:translate(-50%,-50%);box-shadow:0 0 8px rgba(255,255,255,.45);border-radius:2px}
+    #crosshair::before{width:2px;height:20px}#crosshair::after{width:20px;height:2px}
+    #toast{position:absolute;left:50%;bottom:16px;transform:translateX(-50%);padding:10px 12px;background:rgba(0,0,0,.35);border:1px solid rgba(255,255,255,.1);border-radius:14px;opacity:0;transition:opacity .18s ease;backdrop-filter:blur(6px);pointer-events:none}
+    #toast.show{opacity:1}
+    #controls{position:absolute;right:14px;bottom:16px;display:flex;gap:10px;pointer-events:auto}
+    .control-btn{min-width:110px;padding:14px 18px;border-radius:14px;background:rgba(8,16,29,.66);color:#eef6ff;border:1px solid rgba(255,255,255,.12);box-shadow:0 12px 28px rgba(0,0,0,.25)}
+    .control-btn.active{background:rgba(125,183,255,.9);color:#08111d}
+    @media (max-width:700px){#controls{left:50%;right:auto;transform:translateX(-50%)}.control-btn{min-width:120px}}
+  </style>
+</head>
+<body>
+  <div id="overlay">
+    <div class="panel">
+      <h1>Pool Noodle Water Blaster LAN Game</h1>
+      <p><strong>WASD</strong> move • <strong>Mouse</strong> aim • <strong>Look up/down</strong> with vertical mouse movement • <strong>Space</strong> jump • <strong>Click/Shoot</strong> sprays visible water from the nozzle</p>
+      <p class="muted">This build fixes two common issues: the <strong>pool noodle is clearly in your hands</strong>, and the blaster now draws a <strong>visible water stream</strong> from the nozzle to the splash point.</p>
+      <button id="playBtn">Play</button>
+      <div class="small">Run <code>python server.py</code>. Host opens <code>http://localhost:8000</code>. Other devices on the same Wi‑Fi open <code>http://HOST_IP:8000</code>.</div>
+    </div>
+  </div>
+
+  <div id="hud">
+    <div id="health">HP: 100</div>
+    <div id="players">Players: 1</div>
+    <div id="mode">Mode: Water blaster</div>
+    <div id="status">Connecting…</div>
+    <div id="crosshair"></div>
+    <div id="toast"></div>
+    <div id="controls">
+      <button id="shootBtn" class="control-btn">Spray Water</button>
+      <button id="crouchBtn" class="control-btn">Crouch</button>
+    </div>
+  </div>
+
+  <canvas id="game"></canvas>
+  <script>
+  (() => {
+    const overlay = document.getElementById('overlay');
+    const playBtn = document.getElementById('playBtn');
+    const healthEl = document.getElementById('health');
+    const playersEl = document.getElementById('players');
+    const statusEl = document.getElementById('status');
+    const toastEl = document.getElementById('toast');
+    const shootBtn = document.getElementById('shootBtn');
+    const crouchBtn = document.getElementById('crouchBtn');
+    const canvas = document.getElementById('game');
+    const ctx = canvas.getContext('2d');
+
+    const MAP = [
+      '################',
+      '#..............#',
+      '#..##..#.......#',
+      '#..............#',
+      '#.....##..##...#',
+      '#..............#',
+      '#..#.......#...#',
+      '#..............#',
+      '#......##......#',
+      '#..............#',
+      '#..#........#..#',
+      '#..............#',
+      '#...##......#..#',
+      '#..............#',
+      '#..............#',
+      '################'
+    ];
+
+    const MW = MAP[0].length, MH = MAP.length;
+    const FOV = Math.PI / 3;
+    const MAX_DIST = 20;
+    const MOVE_SPEED = 3.4;
+    const STRAFE_SPEED = 3.2;
+    const TURN_SPEED = 1.9;
+    const CROUCH_SCALE = 0.72;
+    const EYE_STAND = 0.50;
+    const EYE_CROUCH = 0.66;
+    const PITCH_LIMIT = 0.55;
+
+    const me = { id:'', x:2.8, y:2.8, a:0, pitch:0, hp:100, crouch:false, eye:EYE_STAND, vz:0, z:0, grounded:true };
+    const others = new Map();
+    const depths = [];
+    const waterBursts = [];
+    const activeWaterJets = [];
+
+    let lastTime = performance.now();
+    let pointerLocked = false;
+    let canShoot = true;
+    let gunKick = 0;
+    let netTimer = 0;
+    let pinging = false;
+    let horizonOffset = 0;
+    const keys = Object.create(null);
+
+    function toast(msg, ms=1200){
+      toastEl.textContent = msg;
+      toastEl.classList.add('show');
+      clearTimeout(toastEl._t);
+      toastEl._t = setTimeout(() => toastEl.classList.remove('show'), ms);
+    }
+
+    function rr(c, x, y, w, h, r){
+      r = Math.min(r, w/2, h/2);
+      c.beginPath();
+      c.moveTo(x + r, y);
+      c.arcTo(x + w, y, x + w, y + h, r);
+      c.arcTo(x + w, y + h, x, y + h, r);
+      c.arcTo(x, y + h, x, y, r);
+      c.arcTo(x, y, x + w, y, r);
+      c.closePath();
+    }
+
+    function clamp(v,a,b){ return Math.max(a, Math.min(b, v)); }
+    function normalizeAngle(a){ while(a < -Math.PI) a += Math.PI * 2; while(a > Math.PI) a -= Math.PI * 2; return a; }
+    function wallAt(x,y){ const gx=Math.floor(x), gy=Math.floor(y); if(gx<0||gy<0||gx>=MW||gy>=MH) return true; return MAP[gy][gx] === '#'; }
+    function tryMove(nx,ny){
+      const r = 0.18;
+      if(!wallAt(nx-r,me.y) && !wallAt(nx+r,me.y) && !wallAt(nx,me.y-r) && !wallAt(nx,me.y+r)) me.x = nx;
+      if(!wallAt(me.x-r,ny) && !wallAt(me.x+r,ny) && !wallAt(me.x,ny-r) && !wallAt(me.x,ny+r)) me.y = ny;
+    }
+
+    function castRay(angle){
+      const sin = Math.sin(angle), cos = Math.cos(angle);
+      let dist = 0, hitX = me.x, hitY = me.y;
+      while(dist < MAX_DIST){
+        dist += 0.02;
+        hitX = me.x + sin * dist;
+        hitY = me.y + cos * dist;
+        if(wallAt(hitX, hitY)) break;
+      }
+      return { dist, hitX, hitY };
+    }
+
+    function resize(){
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      canvas.width = Math.floor(innerWidth * dpr);
+      canvas.height = Math.floor(innerHeight * dpr);
+      canvas.style.width = innerWidth + 'px';
+      canvas.style.height = innerHeight + 'px';
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.imageSmoothingEnabled = true;
+    }
+    addEventListener('resize', resize);
+    resize();
+
+    function drawBackground(){
+      const w = innerWidth, h = innerHeight;
+      const horizon = h * me.eye + horizonOffset;
+      const sky = ctx.createLinearGradient(0, 0, 0, horizon);
+      sky.addColorStop(0, '#69adff');
+      sky.addColorStop(0.65, '#b7e0ff');
+      sky.addColorStop(1, '#eefaff');
+      ctx.fillStyle = sky;
+      ctx.fillRect(0, 0, w, horizon);
+      const ground = ctx.createLinearGradient(0, horizon, 0, h);
+      ground.addColorStop(0, '#61b84d');
+      ground.addColorStop(0.35, '#408a34');
+      ground.addColorStop(1, '#183e16');
+      ctx.fillStyle = ground;
+      ctx.fillRect(0, horizon, w, h - horizon);
+    }
+
+    function worldToScreen(wx, wy){
+      const dx = wx - me.x, dy = wy - me.y;
+      const dist = Math.hypot(dx, dy);
+      const ang = normalizeAngle(Math.atan2(dx, dy) - me.a);
+      if(Math.abs(ang) > FOV * 0.75 || dist <= 0.05) return null;
+      return {
+        x: (0.5 + ang / FOV) * innerWidth,
+        y: innerHeight * me.eye + horizonOffset,
+        dist,
+        ang
+      };
+    }
+
+    function spawnWaterBurst(worldX, worldY, count=12){
+      const droplets = [];
+      for(let i=0;i<count;i++){
+        const speed = 0.15 + Math.random() * 0.55;
+        const angle = Math.random() * Math.PI * 2;
+        droplets.push({ ox:0, oy:0, vx:Math.cos(angle)*speed, vy:Math.sin(angle)*speed, r:2+Math.random()*4, a:0.9 - Math.random()*0.25 });
+      }
+      waterBursts.push({ x:worldX, y:worldY, life:0.35, maxLife:0.35, droplets });
+    }
+
+    function spawnWaterJet(targetX, targetY){
+      activeWaterJets.push({ x:targetX, y:targetY, life:0.18, maxLife:0.18, wobble:Math.random() * Math.PI * 2 });
+    }
+
+    function updateWaterEffects(dt){
+      for(let i=waterBursts.length-1;i>=0;i--){
+        const b = waterBursts[i];
+        b.life -= dt;
+        for(const d of b.droplets){ d.ox += d.vx * dt * 6; d.oy += d.vy * dt * 6; }
+        if(b.life <= 0) waterBursts.splice(i,1);
+      }
+      for(let i=activeWaterJets.length-1;i>=0;i--){
+        const j = activeWaterJets[i];
+        j.life -= dt;
+        if(j.life <= 0) activeWaterJets.splice(i,1);
+      }
+    }
+
+    function renderWaterEffects(){
+      const nozzleX = innerWidth * 0.83;
+      const nozzleY = innerHeight * 0.72 + me.pitch * 28;
+
+      for(const jet of activeWaterJets){
+        const p = worldToScreen(jet.x, jet.y);
+        if(!p) continue;
+        const mid = Math.floor(clamp(p.x, 0, innerWidth - 1));
+        if(p.dist > depths[mid]) continue;
+        const fade = jet.life / jet.maxLife;
+        const mx = (nozzleX + p.x) / 2 + Math.sin(jet.wobble + performance.now() * 0.01) * 8 * fade;
+        const my = (nozzleY + p.y) / 2 - 18 * fade;
+
+        ctx.save();
+        ctx.lineCap = 'round';
+        ctx.strokeStyle = `rgba(110,205,255,${0.72 * fade})`;
+        ctx.lineWidth = 10 * fade + 3;
+        ctx.beginPath();
+        ctx.moveTo(nozzleX, nozzleY);
+        ctx.quadraticCurveTo(mx, my, p.x, p.y);
+        ctx.stroke();
+
+        ctx.strokeStyle = `rgba(235,249,255,${0.9 * fade})`;
+        ctx.lineWidth = 3 * fade + 1.5;
+        ctx.beginPath();
+        ctx.moveTo(nozzleX + 1, nozzleY - 1);
+        ctx.quadraticCurveTo(mx + 2, my - 2, p.x, p.y);
+        ctx.stroke();
+
+        for(let k=0;k<7;k++){
+          const t = (k + 1) / 8;
+          const ix = (1-t)*(1-t)*nozzleX + 2*(1-t)*t*mx + t*t*p.x;
+          const iy = (1-t)*(1-t)*nozzleY + 2*(1-t)*t*my + t*t*p.y;
+          ctx.fillStyle = `rgba(150,220,255,${0.55 * fade})`;
+          ctx.beginPath();
+          ctx.arc(ix + Math.sin(jet.wobble + k) * 4, iy + Math.cos(jet.wobble + k*2) * 3, 1.5 + Math.random()*2.5*fade, 0, Math.PI*2);
+          ctx.fill();
+        }
+        ctx.restore();
+      }
+
+      for(const b of waterBursts){
+        const p = worldToScreen(b.x, b.y);
+        if(!p) continue;
+        const mid = Math.floor(clamp(p.x, 0, innerWidth - 1));
+        if(p.dist > depths[mid]) continue;
+        const fade = b.life / b.maxLife;
+        for(const d of b.droplets){
+          const size = (d.r / Math.max(0.5, p.dist)) * 3.4;
+          const sx = p.x + d.ox * 28;
+          const sy = p.y - 18 / Math.max(0.5, p.dist) + d.oy * 28;
+          ctx.fillStyle = `rgba(120,205,255,${d.a * fade})`;
+          ctx.beginPath();
+          ctx.arc(sx, sy, size, 0, Math.PI*2);
+          ctx.fill();
+        }
+      }
+    }
+
+    function renderPlayers(){
+      const w = innerWidth, h = innerHeight;
+      const arr = [...others.values()]
+        .filter(p => p.hp > 0 && p.id !== me.id)
+        .map(p => {
+          const dx = p.x - me.x, dy = p.y - me.y;
+          return { ...p, dist: Math.hypot(dx, dy), ang: normalizeAngle(Math.atan2(dx, dy) - me.a) };
+        })
+        .filter(p => Math.abs(p.ang) < FOV * 0.75 && p.dist > 0.2)
+        .sort((a,b) => b.dist - a.dist);
+
+      for(const p of arr){
+        const screenX = (0.5 + p.ang / FOV) * w;
+        const spriteH = clamp(h / p.dist, 14, h * 0.8) * (p.crouch ? 0.75 : 1);
+        const spriteW = spriteH * 0.45;
+        const baseY = h * me.eye + horizonOffset + spriteH * 0.18;
+        const top = baseY - spriteH;
+        const left = screenX - spriteW / 2;
+        const mid = Math.floor(clamp(screenX, 0, w - 1));
+        if(p.dist > depths[mid]) continue;
+
+        ctx.fillStyle = 'rgba(0,0,0,.16)';
+        ctx.beginPath();
+        ctx.ellipse(screenX, baseY + 6, spriteW * 0.38, spriteH * 0.08, 0, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = '#1f2630';
+        ctx.fillRect(left + spriteW * 0.18, top + spriteH * 0.22, spriteW * 0.64, spriteH * 0.58);
+        ctx.fillStyle = '#4aa6ff';
+        ctx.fillRect(left + spriteW * 0.24, top + spriteH * 0.30, spriteW * 0.52, spriteH * 0.34);
+        ctx.fillStyle = '#e9c7a7';
+        ctx.beginPath();
+        ctx.arc(screenX, top + spriteH * 0.16, spriteW * 0.25, 0, Math.PI * 2);
+        ctx.fill();
+
+        // mini noodle in remote player's hands
+        ctx.fillStyle = '#ff5aa5';
+        ctx.fillRect(screenX + spriteW * 0.10, top + spriteH * 0.40, spriteW * 0.60, spriteH * 0.08);
+        ctx.fillStyle = '#ffdf4d';
+        ctx.beginPath();
+        ctx.arc(screenX + spriteW * 0.72, top + spriteH * 0.44, spriteW * 0.06, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = 'rgba(0,0,0,.55)';
+        ctx.fillRect(left, top - 16, spriteW, 7);
+        ctx.fillStyle = '#54d96b';
+        ctx.fillRect(left, top - 16, spriteW * (p.hp / 100), 7);
+      }
+    }
+
+    function renderHandsAndNoodle(){
+      const w = innerWidth, h = innerHeight;
+      const baseX = w * 0.69;
+      const baseY = h * 0.80 + (me.crouch ? 18 : 0) + gunKick * 10 + me.pitch * 58;
+
+      ctx.save();
+      ctx.translate(baseX, baseY);
+      ctx.rotate(-0.10 - gunKick * 0.05 + me.pitch * 0.18);
+
+      // sleeves behind hands
+      ctx.fillStyle = '#4aa6ff'; rr(ctx, -110, -2, 48, 22, 10); ctx.fill();
+      ctx.fillStyle = '#4aa6ff'; rr(ctx, 50, 2, 38, 22, 10); ctx.fill();
+
+      // forearms + hands (clearly visible holding the noodle)
+      ctx.fillStyle = '#d8aa87'; rr(ctx, -92, 8, 62, 22, 10); ctx.fill();
+      ctx.fillStyle = '#d8aa87'; rr(ctx, -12, 14, 70, 22, 10); ctx.fill();
+
+      // big pool noodle centered between both hands
+      ctx.fillStyle = '#ff5aa5'; rr(ctx, -42, -18, 178, 28, 14); ctx.fill();
+      ctx.fillStyle = '#ff9cd0'; ctx.fillRect(-16, -11, 126, 6);
+      ctx.fillStyle = '#44d07d'; ctx.fillRect(-2, -18, 7, 28); ctx.fillRect(38, -18, 7, 28); ctx.fillRect(78, -18, 7, 28);
+
+      // handle + tank
+      ctx.fillStyle = '#63c7ff'; rr(ctx, -54, -10, 30, 42, 10); ctx.fill();
+      ctx.fillStyle = '#2f78ff'; rr(ctx, 20, -3, 30, 30, 8); ctx.fill();
+
+      // nozzle end cap
+      ctx.fillStyle = '#ffdf4d'; ctx.beginPath(); ctx.arc(139, -4, 14, 0, Math.PI*2); ctx.fill();
+      ctx.fillStyle = 'rgba(255,255,255,.6)'; ctx.beginPath(); ctx.arc(139, -4, 6, 0, Math.PI*2); ctx.fill();
+
+      // hands in front of noodle so it actually looks held
+      ctx.fillStyle = '#d8aa87'; rr(ctx, -60, -1, 24, 20, 9); ctx.fill();
+      ctx.fillStyle = '#d8aa87'; rr(ctx, 10, 3, 24, 20, 9); ctx.fill();
+
+      ctx.restore();
+
+      // immediate short spray directly at the nozzle every time you shoot
+      if(gunKick > 0.02){
+        ctx.save();
+        ctx.lineCap = 'round';
+        ctx.strokeStyle = 'rgba(120,205,255,.86)';
+        ctx.lineWidth = 7 + gunKick * 2;
+        ctx.beginPath();
+        ctx.moveTo(w * 0.835, h * 0.72 + me.pitch * 30 + gunKick * 2);
+        ctx.lineTo(w * 0.91, h * 0.655 + me.pitch * 8 - gunKick * 6);
+        ctx.stroke();
+        ctx.strokeStyle = 'rgba(235,249,255,.92)';
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.moveTo(w * 0.838, h * 0.72 + me.pitch * 28);
+        ctx.lineTo(w * 0.912, h * 0.654 + me.pitch * 7 - gunKick * 6);
+        ctx.stroke();
+        for(let i=0;i<5;i++){
+          const tx = w * 0.845 + i * 12;
+          const ty = h * 0.71 - i * 8 + me.pitch * 18;
+          ctx.fillStyle = 'rgba(145,220,255,.58)';
+          ctx.beginPath();
+          ctx.arc(tx, ty, 1.8 + Math.random() * 1.8, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.restore();
+      }
+      gunKick *= 0.78;
+    }
+
+    function renderWorld(){
+      const w = innerWidth, h = innerHeight;
+      drawBackground();
+      depths.length = w;
+      for(let x=0;x<w;x++){
+        const cameraX = (2*x/w - 1) * Math.tan(FOV/2);
+        const rayAngle = me.a + Math.atan(cameraX);
+        const ray = castRay(rayAngle);
+        const dist = ray.dist * Math.cos(rayAngle - me.a);
+        depths[x] = dist;
+        const wallHeight = Math.min(h, h / Math.max(0.0001, dist));
+        const shade = Math.max(32, 190 - dist * 16);
+        const checker = ((Math.floor(ray.hitX*3)+Math.floor(ray.hitY*3))%2) * 10;
+        const fog = clamp(dist / MAX_DIST, 0, 1);
+        const r = Math.floor((shade-checker) * (1-fog) + 125 * fog);
+        const g = Math.floor((shade-checker) * (1-fog) + 170 * fog);
+        const b = Math.floor((shade-checker) * (1-fog) + 205 * fog);
+        const wallTop = h * me.eye + horizonOffset - wallHeight / 2;
+        ctx.fillStyle = `rgb(${r},${g},${b})`;
+        ctx.fillRect(x, wallTop, 1, wallHeight);
+      }
+      renderPlayers();
+      renderWaterEffects();
+      renderHandsAndNoodle();
+    }
+
+    function setCrouch(on){
+      me.crouch = !!on;
+      crouchBtn.classList.toggle('active', me.crouch);
+    }
+
+    async function join(){
+      try{
+        const r = await fetch('/join', { method:'POST', headers:{'Content-Type':'application/json'}, body:'{}' });
+        const data = await r.json();
+        me.id = data.id; me.x = data.spawn[0]; me.y = data.spawn[1]; me.hp = data.hp;
+        healthEl.textContent = `HP: ${me.hp}`;
+        statusEl.textContent = 'Connected';
+        toast('Water blaster ready', 1000);
+      }catch(e){
+        statusEl.textContent = 'Server offline';
+      }
+    }
+
+    async function sync(){
+      if(!me.id || pinging) return;
+      pinging = true;
+      try{
+        const r = await fetch('/update', {
+          method:'POST',
+          headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({ id:me.id, x:me.x, y:me.y, a:me.a, hp:me.hp, crouch:me.crouch })
+        });
+        const data = await r.json();
+        const seen = new Set();
+        for(const p of data.players || []){
+          seen.add(p.id);
+          others.set(p.id, p);
+          if(p.id === me.id) me.hp = p.hp;
+        }
+        for(const id of [...others.keys()]) if(!seen.has(id)) others.delete(id);
+        playersEl.textContent = `Players: ${[...others.keys()].filter(id => id !== me.id).length + 1}`;
+        healthEl.textContent = `HP: ${me.hp}`;
+        statusEl.textContent = 'Connected';
+      }catch(e){
+        statusEl.textContent = 'Connection lost';
+      }finally{
+        pinging = false;
+      }
+    }
+
+    function shoot(){
+      if(!canShoot || !me.id || me.hp <= 0) return;
+      canShoot = false;
+      shootBtn.classList.add('active');
+      setTimeout(() => { canShoot = true; shootBtn.classList.remove('active'); }, 150);
+      gunKick = 1.0;
+
+      let best = null, bestDist = Infinity;
+      const wallHit = castRay(me.a);
+      const wallDist = wallHit.dist;
+      for(const p of others.values()){
+        if(p.id === me.id || p.hp <= 0) continue;
+        const dx = p.x - me.x, dy = p.y - me.y;
+        const dist = Math.hypot(dx, dy);
+        const ang = Math.abs(normalizeAngle(Math.atan2(dx, dy) - me.a));
+        if(dist < wallDist && ang < 0.09 && dist < bestDist){ best = p; bestDist = dist; }
+      }
+
+      if(best){
+        const bx = me.x + Math.sin(me.a) * bestDist;
+        const by = me.y + Math.cos(me.a) * bestDist;
+        spawnWaterJet(bx, by);
+        spawnWaterBurst(bx, by, 14);
+        fetch('/shoot', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ id:me.id, targetId:best.id }) }).catch(() => {});
+        toast('Splash hit!', 450);
+      } else {
+        const bx = me.x + Math.sin(me.a) * Math.min(wallDist, 5.5);
+        const by = me.y + Math.cos(me.a) * Math.min(wallDist, 5.5);
+        spawnWaterJet(bx, by);
+        spawnWaterBurst(bx, by, 10);
+      }
+    }
+
+    addEventListener('keydown', e => { keys[e.code] = true; if(e.code === 'KeyC' || e.code === 'ControlLeft' || e.code === 'ControlRight') setCrouch(true); });
+    addEventListener('keyup', e => { keys[e.code] = false; if(e.code === 'KeyC' || e.code === 'ControlLeft' || e.code === 'ControlRight') setCrouch(false); });
+    playBtn.addEventListener('click', () => canvas.requestPointerLock());
+    document.addEventListener('pointerlockchange', () => { pointerLocked = document.pointerLockElement === canvas; overlay.style.display = pointerLocked ? 'none' : 'grid'; });
+    addEventListener('mousemove', e => {
+      if(pointerLocked){
+        me.a += e.movementX * 0.0025;
+        me.pitch = clamp(me.pitch - e.movementY * 0.0024, -PITCH_LIMIT, PITCH_LIMIT);
+      }
+    });
+    addEventListener('mousedown', e => { if(pointerLocked && e.button === 0) shoot(); });
+    shootBtn.addEventListener('click', e => { e.preventDefault(); shoot(); });
+    shootBtn.addEventListener('touchstart', e => { e.preventDefault(); shoot(); }, {passive:false});
+    crouchBtn.addEventListener('click', e => { e.preventDefault(); setCrouch(!me.crouch); });
+    crouchBtn.addEventListener('touchstart', e => { e.preventDefault(); setCrouch(!me.crouch); }, {passive:false});
+
+    function step(dt){
+      const moveMul = me.crouch ? CROUCH_SCALE : 1;
+      const forward = (keys['KeyW'] ? 1 : 0) - (keys['KeyS'] ? 1 : 0);
+      const strafe = (keys['KeyD'] ? 1 : 0) - (keys['KeyA'] ? 1 : 0);
+      const turn = (keys['ArrowRight'] ? 1 : 0) - (keys['ArrowLeft'] ? 1 : 0);
+      me.a += turn * TURN_SPEED * dt;
+      const sin = Math.sin(me.a), cos = Math.cos(me.a);
+      let nx = me.x + sin * forward * MOVE_SPEED * dt * moveMul;
+      let ny = me.y + cos * forward * MOVE_SPEED * dt * moveMul;
+      nx += cos * strafe * STRAFE_SPEED * dt * moveMul;
+      ny += -sin * strafe * STRAFE_SPEED * dt * moveMul;
+      tryMove(nx, ny);
+
+      if(me.grounded && keys['Space'] && !me.crouch){ me.vz = 4.2; me.grounded = false; }
+      me.vz -= 10.5 * dt;
+      me.z += me.vz * dt;
+      if(me.z <= 0){ me.z = 0; me.vz = 0; me.grounded = true; }
+
+      const targetEye = me.crouch ? EYE_CROUCH : EYE_STAND;
+      me.eye += (targetEye - me.eye) * Math.min(1, dt * 10);
+      horizonOffset = me.pitch * innerHeight * 0.45 - me.z * 18;
+
+      updateWaterEffects(dt);
+      netTimer += dt;
+      if(netTimer >= 0.08){ netTimer = 0; sync(); }
+    }
+
+    function loop(ts){
+      const dt = Math.min(0.033, (ts - lastTime) / 1000);
+      lastTime = ts;
+      step(dt);
+      renderWorld();
+      requestAnimationFrame(loop);
+    }
+
+    join().then(() => requestAnimationFrame(loop));
+  })();
+  </script>
+</body>
+</html>
